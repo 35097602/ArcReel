@@ -821,6 +821,7 @@ async def upload_style_image(project_name: str, _user: CurrentUser, _t: Translat
             project_name=project_name,
         )
         style_description = result.text
+        logger.info("风格分析结果: %s", style_description)
 
         def _sync_save():
             # 更新 project.json

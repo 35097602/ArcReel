@@ -162,6 +162,7 @@ class ScriptGenerator:
             project_name=project_name,
         )
         response_text = result.text
+        logger.debug("LLM 输出: %s", response_text)
 
         # 5. 解析并验证响应
         script_data = self._parse_response(response_text, episode)

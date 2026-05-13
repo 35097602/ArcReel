@@ -1683,6 +1683,7 @@ class ProjectManager:
             project_name=project_name,
         )
         response_text = result.text
+        logger.info(f"项目概述生成完成: {response_text}")
 
         # 解析并验证响应
         overview = ProjectOverview.model_validate_json(response_text)

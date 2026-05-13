@@ -68,7 +68,6 @@ class TextGenerator:
                 input_tokens=result.input_tokens,
                 output_tokens=result.output_tokens,
             )
-            logger.debug(f"api result:", result)
             return result
         except Exception as e:
             await self.usage_tracker.finish_call(
