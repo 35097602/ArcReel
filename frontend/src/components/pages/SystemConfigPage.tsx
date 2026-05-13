@@ -65,11 +65,12 @@ const SECTION_GROUPS: SectionGroup[] = [
       { id: "usage", labelKey: "dashboard:usage", Icon: BarChart3 },
       { id: "api-keys", labelKey: "dashboard:api_keys", Icon: KeyRound },
     ],
-  },
-  {
-    kicker: "System",
-    items: [{ id: "about", labelKey: "dashboard:about", Icon: Info }],
-  },
+  }
+  // ,
+  // {
+  //   kicker: "System",
+  //   items: [{ id: "about", labelKey: "dashboard:about", Icon: Info }],
+  // },
 ];
 
 // ---------------------------------------------------------------------------

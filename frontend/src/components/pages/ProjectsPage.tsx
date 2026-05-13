@@ -807,40 +807,40 @@ function TopBar({
         <div className="flex items-center gap-2.5">
           <img
             src="/android-chrome-192x192.png"
-            alt="ArcReel"
+            alt="AICan"
             className="h-8 w-8 rounded-lg"
           />
           <span
             className="font-sans text-[17px] font-medium tracking-[-0.012em] text-text"
             aria-hidden
           >
-            ArcReel
+            AICan
           </span>
         </div>
 
         <label className="ml-2 flex w-[min(420px,100%)] items-center gap-2 rounded-lg border border-hairline-soft bg-bg/55 px-3 py-1.5 transition-colors focus-within:border-accent/60">
-            <Search className="h-3.5 w-3.5 text-text-3" />
-            <input
-              ref={searchInputRef}
-              type="search"
-              name="q"
-              aria-label={t("dashboard:search_projects")}
-              value={searchValue}
-              onChange={(e) => onSearch(e.target.value)}
-              autoComplete="off"
-              spellCheck={false}
-              enterKeyHint="search"
-              inputMode="search"
-              aria-keyshortcuts="Meta+K Control+K"
-              placeholder={t("dashboard:lobby_search_placeholder")}
-              className="flex-1 bg-transparent text-[12.5px] text-text placeholder:text-text-3 outline-none"
-            />
-            <kbd
-              aria-hidden
-              className="rounded border border-hairline-soft px-1.5 py-px font-mono text-[9.5px] text-text-3"
-            >
-              {t("dashboard:lobby_search_kbd")}
-            </kbd>
+          <Search className="h-3.5 w-3.5 text-text-3" />
+          <input
+            ref={searchInputRef}
+            type="search"
+            name="q"
+            aria-label={t("dashboard:search_projects")}
+            value={searchValue}
+            onChange={(e) => onSearch(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            enterKeyHint="search"
+            inputMode="search"
+            aria-keyshortcuts="Meta+K Control+K"
+            placeholder={t("dashboard:lobby_search_placeholder")}
+            className="flex-1 bg-transparent text-[12.5px] text-text placeholder:text-text-3 outline-none"
+          />
+          <kbd
+            aria-hidden
+            className="rounded border border-hairline-soft px-1.5 py-px font-mono text-[9.5px] text-text-3"
+          >
+            {t("dashboard:lobby_search_kbd")}
+          </kbd>
         </label>
 
         <div className="ml-auto flex items-center gap-1.5">
@@ -948,9 +948,9 @@ function HeroStrip({ totals, t }: HeroStripProps) {
     totals.total === 0
       ? t("dashboard:lobby_hero_summary_idle")
       : t("dashboard:lobby_hero_summary", {
-          completed: totals.episodesCompleted,
-          inProduction: totals.episodesInProduction,
-        });
+        completed: totals.episodesCompleted,
+        inProduction: totals.episodesInProduction,
+      });
 
   const stats: Array<{ key: string; label: string; value: number; tone: CSSProperties }> = [
     {
@@ -1210,12 +1210,12 @@ export function ProjectsPage() {
           .pushToast(
             autoFixedCount > 0
               ? t("dashboard:import_auto_fixed", {
-                  title: result.project.title || result.project_name,
-                  count: autoFixedCount,
-                })
+                title: result.project.title || result.project_name,
+                count: autoFixedCount,
+              })
               : t("dashboard:import_success", {
-                  title: result.project.title || result.project_name,
-                }),
+                title: result.project.title || result.project_name,
+              }),
             "success",
           );
         setImportDiagnostics({
@@ -1542,8 +1542,8 @@ export function ProjectsPage() {
         description={
           deletingProject
             ? t("dashboard:confirm_delete_project", {
-                title: deletingProject.title || deletingProject.name,
-              })
+              title: deletingProject.title || deletingProject.name,
+            })
             : null
         }
         confirmLabel={t("dashboard:delete_project")}

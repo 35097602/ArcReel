@@ -52,6 +52,7 @@ class TextGenerator:
         project_name: str | None = None,
     ) -> TextGenerationResult:
         """生成文本并自动记录用量。"""
+        logger.debug(f"call api:", request)
         call_id = await self.usage_tracker.start_call(
             project_name=project_name or "",
             call_type="text",
@@ -67,6 +68,7 @@ class TextGenerator:
                 input_tokens=result.input_tokens,
                 output_tokens=result.output_tokens,
             )
+            logger.debug(f"api result:", result)
             return result
         except Exception as e:
             await self.usage_tracker.finish_call(
