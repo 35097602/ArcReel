@@ -72,7 +72,9 @@ class OpenAITextBackend:
             kwargs["max_tokens"] = request.max_output_tokens
 
         if request.response_schema:
+            logger.debug("response_schema:", request.response_schema)
             schema = resolve_schema(request.response_schema)
+            logger.debug("schema:", schema)
             kwargs["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {
