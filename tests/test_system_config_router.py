@@ -243,6 +243,13 @@ class TestPatchSystemConfig:
         mock_session = AsyncMock()
         mock_session.commit = AsyncMock()
 
+        # PATCH 路由内部可能调用 session.execute()（兼容旧 setting key 写入路径）。
+        # 默认 stub：scalar_one_or_none() 返回 None；scalars() 返回空迭代器。
+        _exec_result = MagicMock()
+        _exec_result.scalar_one_or_none.return_value = None
+        _exec_result.scalars.return_value = iter([])
+        mock_session.execute = AsyncMock(return_value=_exec_result)
+
         async def _override_session():
             yield mock_session
 

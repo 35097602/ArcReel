@@ -54,6 +54,18 @@ def make_test_video(path: Path, *, duration_sec: float = 1.0, fps: int = 30) -> 
     )
 
 
+@pytest.fixture(autouse=True)
+def _reset_app_data_dir_cache():
+    """``app_data_dir()`` uses ``functools.cache`` for production; reset it between
+    tests so per-test monkeypatching of ARCREEL_DATA_DIR / AI_ANIME_PROJECTS takes
+    effect immediately."""
+    from lib.app_data_dir import _reset_for_tests
+
+    _reset_for_tests()
+    yield
+    _reset_for_tests()
+
+
 @pytest.fixture()
 def fd_count():
     """Return a callable that reports the current process file-descriptor count.
@@ -103,6 +115,25 @@ async def session_manager(tmp_path: Path, meta_store: SessionMetaStore) -> Sessi
 # ---------------------------------------------------------------------------
 # GenerationQueue family (used by 2+ test files)
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+async def async_session():
+    """Generic AsyncSession for repository tests.
+
+    Reads DATABASE_URL env var (used by CI postgres job to exercise dialect
+    compat); otherwise falls back to in-memory SQLite.
+    """
+    url = os.environ.get("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
+    engine = create_async_engine(url)
+    async with engine.begin() as conn:
+        # 同一 DB 跨 fixture 复用时必须先清表（PG 容器跨用例持久）
+        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as session:
+        yield session
+    await engine.dispose()
 
 
 @pytest.fixture()

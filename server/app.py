@@ -11,6 +11,9 @@ node_modules / .venv / .git / .worktrees 等十几万个文件，单核 CPU 50%+
 
 import asyncio
 import logging
+import os
+import platform
+import shutil
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -26,6 +29,8 @@ from lib import PROJECT_ROOT
 from lib.agent_session_store import session_store_enabled
 from lib.agent_session_store.import_local import migrate_local_transcripts_to_store
 from lib.agent_session_store.store import DbSessionStore
+from lib.app_data_dir import app_data_dir
+from lib.config.env_keys import PROVIDER_SECRET_KEYS
 from lib.db import async_session_factory, close_db, init_db
 from lib.generation_worker import GenerationWorker
 from lib.httpx_shared import shutdown_http_client, startup_http_client
@@ -35,6 +40,7 @@ from lib.source_loader.migration import migrate_project_source_encoding
 from server.auth import ensure_auth_password
 from server.routers import (
     agent_chat,
+    agent_config,
     api_keys,
     assets,
     assistant,
@@ -57,6 +63,76 @@ from server.routers import (
 )
 from server.routers import auth as auth_router
 from server.services.project_events import ProjectEventService
+
+
+def assert_no_provider_secrets_in_environ() -> None:
+    """父进程禁止持有任何 provider 密钥；违反即 fail-fast。
+
+    Bash 沙箱子进程通过 fork 继承父 env，父进程必须把 provider secrets
+    全部下线到 DB，由 SDK options.env 显式注入子进程。
+    """
+    leaked = sorted(k for k in PROVIDER_SECRET_KEYS if os.environ.get(k))
+    if leaked:
+        raise RuntimeError(
+            f"SECURITY: 父进程 os.environ 含 provider 密钥: {leaked}. "
+            "请到 WebUI 系统配置页填写，并从 env / .env 中移除对应条目。"
+        )
+
+
+def check_sandbox_available() -> bool:
+    """启动期检测 sandbox 工具可用性。
+
+    返回 ``True`` 表示沙箱可用且必须启用；返回 ``False`` 表示 SDK 不支持
+    当前平台（目前仅 Windows — sandboxing.md §"Platform support"），server
+    仍可启动但 sandbox 关闭，Bash 工具回退到
+    ``SessionManager._WINDOWS_BASH_PREFIX_WHITELIST`` 代码白名单。
+    macOS / Linux 工具缺失仍硬失败（受支持平台禁止降级）。
+    """
+    system = platform.system()
+    if system == "Darwin":
+        if shutil.which("sandbox-exec") is None:
+            raise RuntimeError(
+                "SANDBOX_UNAVAILABLE on macOS\n"
+                "  sandbox-exec: not found in PATH (should be system-installed)\n"
+                "Required for ArcReel agent runtime."
+            )
+        return True
+    if system == "Linux":
+        if shutil.which("bwrap") is None:
+            raise RuntimeError(
+                "SANDBOX_UNAVAILABLE on linux\n"
+                "  bwrap: not found in PATH\n"
+                "Required for ArcReel agent runtime. Install bubblewrap:\n"
+                "  Ubuntu/Debian: sudo apt install bubblewrap\n"
+                "  Arch:          sudo pacman -S bubblewrap"
+            )
+        return True
+    logger.warning(
+        "SANDBOX_UNSUPPORTED on %s — server 启动 sandbox=disabled，Bash 工具回退到代码白名单"
+        "（python .claude/skills/.../scripts/*.py / ffmpeg / ffprobe）。"
+        "生产部署推荐 macOS / Linux / Docker；Windows 用户建议使用 WSL2。",
+        system,
+    )
+    return False
+
+
+_DOCKERENV_PATH = Path("/.dockerenv")
+_CGROUP_PATH = Path("/proc/1/cgroup")
+
+
+def detect_docker_environment() -> bool:
+    """启动期一次性检测当前是否在 Docker / Podman 容器内。
+
+    用于决定是否启用 ``SandboxSettings.enableWeakerNestedSandbox``。
+    """
+    if _DOCKERENV_PATH.exists():
+        return True
+    try:
+        content = _CGROUP_PATH.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return "docker" in content or "podman" in content
+
 
 # 初始化日志
 setup_logging()
@@ -113,6 +189,17 @@ async def _migrate_source_encoding_on_startup(projects_root: Path) -> dict[str, 
 async def lifespan(app: FastAPI):
     """应用生命周期管理"""
     # Startup
+    # 安全红线检测：先父进程 env 净化，再 sandbox 工具可用性，再 docker 检测
+    assert_no_provider_secrets_in_environ()
+    sandbox_enabled = check_sandbox_available()
+    # detect_docker_environment 仅在 sandbox 可用平台有意义（Linux 路径探测）；
+    # Windows 回退时跳过，避免无意义的文件系统调用。
+    is_docker = detect_docker_environment() if sandbox_enabled else False
+    logger.info("Sandbox runtime: enabled=%s docker=%s", sandbox_enabled, is_docker)
+
+    app.state.in_docker = is_docker
+    app.state.sandbox_enabled = sandbox_enabled
+
     ensure_auth_password()
 
     # Run Alembic migrations (auto-creates tables on first start)
@@ -121,7 +208,7 @@ async def lifespan(app: FastAPI):
     # Run any pending project.json schema migrations (file-based).
     # Both calls are synchronous filesystem walks — offload to a worker thread
     # so they don't block the event loop during uvicorn startup.
-    projects_root = PROJECT_ROOT / "projects"
+    projects_root = app_data_dir()
     migration_summary = await asyncio.to_thread(run_project_migrations, projects_root)
     if migration_summary.migrated or migration_summary.failed:
         logger.info(
@@ -161,27 +248,16 @@ async def lifespan(app: FastAPI):
     try:
         from lib.config.migration import migrate_json_to_db
 
-        json_path = PROJECT_ROOT / "projects" / ".system_config.json"
+        json_path = app_data_dir() / ".system_config.json"
         async with async_session_factory() as session:
             await migrate_json_to_db(session, json_path)
     except Exception as exc:
         logger.warning("JSON→DB config migration failed (non-fatal): %s", exc)
 
-    # Sync Anthropic DB settings to env vars (Claude Agent SDK reads from os.environ)
-    try:
-        from lib.config.service import ConfigService, sync_anthropic_env
-
-        async with async_session_factory() as session:
-            svc = ConfigService(session)
-            all_settings = await svc.get_all_settings()
-            sync_anthropic_env(all_settings)
-    except Exception as exc:
-        logger.warning("DB→env Anthropic config sync failed (non-fatal): %s", exc)
-
     # 修复存量项目的 agent_runtime 软连接（同步文件遍历 → 放到 worker 线程）
     from lib.project_manager import ProjectManager
 
-    _pm = ProjectManager(PROJECT_ROOT / "projects")
+    _pm = ProjectManager(app_data_dir())
     _symlink_stats = await asyncio.to_thread(_pm.repair_all_symlinks)
     if any(v > 0 for v in _symlink_stats.values()):
         logger.info("agent_runtime 软连接修复完成: %s", _symlink_stats)
@@ -190,7 +266,7 @@ async def lifespan(app: FastAPI):
     await startup_http_client()
 
     # Initialize async services
-    await assistant.assistant_service.startup()
+    await assistant.assistant_service.startup(in_docker=is_docker, sandbox_enabled=sandbox_enabled)
     assistant.assistant_service.session_manager.start_patrol()
 
     logger.info("启动 GenerationWorker...")
@@ -200,7 +276,7 @@ async def lifespan(app: FastAPI):
     logger.info("GenerationWorker 已启动")
 
     logger.info("启动 ProjectEventService...")
-    project_event_service = ProjectEventService(PROJECT_ROOT)
+    project_event_service = ProjectEventService(PROJECT_ROOT, projects_root=app_data_dir())
     app.state.project_event_service = project_event_service
     await project_event_service.start()
     logger.info("ProjectEventService 已启动")
@@ -230,14 +306,41 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS 配置
+# CORS 配置（env 驱动）：
+#   - CORS_ORIGINS 未设置 / 空 / 包含 "*" → 通配 origins，credentials 强制关闭
+#     （CORS spec 不允许通配 + credentials 组合；Starlette 在初始化时会 RuntimeError）
+#   - 否则按逗号分隔解析为白名单，credentials 打开供前端附带 cookie / Authorization 跨域
+_cors_raw = os.environ.get("CORS_ORIGINS", "*").strip()
+_allow_origins: list[str] = [o.strip() for o in _cors_raw.split(",") if o.strip()]
+if not _allow_origins or "*" in _allow_origins:
+    _allow_origins = ["*"]
+    _allow_credentials = False
+else:
+    _allow_credentials = True
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_allow_origins,
+    allow_credentials=_allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _resolve_listen_addr() -> tuple[str, int]:
+    """解析 ``LISTEN_HOST`` / ``LISTEN_PORT``，供 ``__main__`` 块与测试共用。
+
+    **作用范围**：仅当通过 ``python server/app.py`` 直接执行（走下方 ``__main__``）
+    时生效。通过 ``uvicorn server.app:app`` 这种标准 ASGI CLI 启动时，listen 地址
+    由 uvicorn 进程自身的 ``--host`` / ``--port`` 参数决定，本函数不参与 —— 因为
+    ASGI app 模块在 import 时无法回头改 uvicorn 进程的绑定。Docker、systemd 等
+    部署需要把 host/port 作为 uvicorn CLI 参数显式传入。
+
+    truthy 默认（``or``）兜底，覆盖 ``.env`` 误写空值（如 ``LISTEN_PORT=``）的场景。
+    """
+    host = os.environ.get("LISTEN_HOST") or "0.0.0.0"
+    port = int(os.environ.get("LISTEN_PORT") or "1241")
+    return host, port
 
 
 # 前端每 3s 轮询下述接口获取任务状态；稳态下成功响应会把真正的错误/慢请求淹没，
@@ -303,6 +406,7 @@ app.include_router(providers.router, prefix="/api/v1", tags=["供应商管理"])
 app.include_router(system_config.router, prefix="/api/v1", tags=["系统配置"])
 app.include_router(api_keys.router, prefix="/api/v1", tags=["API Key 管理"])
 app.include_router(agent_chat.router, prefix="/api/v1", tags=["Agent 对话"])
+app.include_router(agent_config.router, prefix="/api/v1", tags=["Agent 配置"])
 app.include_router(custom_providers.router, prefix="/api/v1", tags=["自定义供应商"])
 app.include_router(cost_estimation.router, prefix="/api/v1", tags=["费用估算"])
 app.include_router(grids.router, prefix="/api/v1", tags=["宫格图"])
@@ -370,4 +474,5 @@ if frontend_dist_dir.exists():
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=1241, reload=True)
+    _host, _port = _resolve_listen_addr()
+    uvicorn.run(app, host=_host, port=_port, reload=True)
